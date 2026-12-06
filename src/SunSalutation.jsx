@@ -37,7 +37,8 @@ const sym = (o) => ({
 
 const SAMA = sym({ lean: 0, spine: 0, chest: 0, neck: 0, arm: 3, elbow: 5, hip: 0, knee: 0, foot: 0 });
 const URDHVA_HASTA = sym({ lean: 0, spine: -5, chest: -8, neck: -20, arm: 167, elbow: 0, hip: 0, knee: 0, foot: 0 });
-const UTTANA = sym({ lean: 95, spine: 25, chest: 20, neck: 10, arm: 150, elbow: 0, hip: 95, knee: 0, foot: 0 , hand: -90 });
+// 고관절을 깊게 접고(145°) 등은 조금만 둥글게, 손바닥은 발 옆 바닥에
+const UTTANA = sym({ lean: 145, spine: 8, chest: 6, neck: 15, arm: 118, elbow: 0, hip: 145, knee: 0, foot: 0, hand: -90 });
 // 무릎은 펴고 골반을 깊게 접어 등은 평평하게, 손끝은 발 옆 바닥에
 const ARDHA_UTTANA = sym({ lean: 117, spine: 0, chest: 0, neck: -45, arm: 117, elbow: 0, hip: 117, knee: 0, foot: 0 , hand: -90 });
 const CHATURANGA = sym({ lean: 88, spine: 0, chest: 0, neck: -5, arm: 8, elbow: 80, hip: 0, knee: 0, foot: 80 , hand: -90 });
