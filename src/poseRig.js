@@ -8,7 +8,10 @@ import * as THREE from "three";
 
 const D = Math.PI / 180;
 export const BONE_KEYS = ["root", "spine", "chest", "neck", "shL", "shR", "elL", "elR",
-  "hipL", "hipR", "kneeL", "kneeR", "ankL", "ankR", "clL", "clR"];
+  "hipL", "hipR", "kneeL", "kneeR", "ankL", "ankR", "clL", "clR",
+  "spine2", "chest2", "head", "wrL", "wrR", "toeL", "toeR"];
+// 척추·목은 마디를 나눠 둥글게 휜다: 자세 값 하나(spine/chest/neck)를 두 마디에 반씩
+const SPLIT = { spine: "spine2", chest: "chest2", neck: "head" };
 // 팔을 들면 어깨뼈·빗장뼈(어깨띠)도 함께 돈다(견갑상완 리듬 ≈ 2:1) → 팔 회전을 나눠 맡겨 어깨 주변이 덜 찢어지게
 const GIRDLE_SHARE = 0.3;
 
@@ -67,11 +70,18 @@ function landmarks(boneMeshes, invF) {
     const heelY = foot ? foot.min.y : all.min.y;
     J["heel" + S] = new THREE.Vector3(c(tibia).x, heelY, foot ? foot.min.z : c(tibia).z - 0.06);
     J["toe" + S] = new THREE.Vector3(c(tibia).x + s * 0.01, heelY, J["heel" + S].z + 0.25);
+    // 발가락 관절(발허리뼈 머리) — 발허리뼈 앞쪽 끝
+    const meta = findBox(bones, /metatarsal/i, s);
+    J["mtp" + S] = meta
+      ? new THREE.Vector3(c(meta).x, heelY + 0.02, meta.max.z - 0.01)
+      : new THREE.Vector3(c(tibia).x, heelY + 0.02, J["heel" + S].z + 0.18);
+    if (meta) J["toe" + S].z = Math.max(J["toe" + S].z, meta.max.z + 0.05);
     J["sh" + S] = new THREE.Vector3(s * (inner(hum) + 0.3 * w(hum)), hum.max.y - 0.03, c(hum).z);
     J["el" + S] = new THREE.Vector3(c(fore).x, hum.min.y + 0.02, c(fore).z);
     J["wr" + S] = new THREE.Vector3(c(fore).x, fore.min.y, c(fore).z);
     const dir = J["wr" + S].clone().sub(J["el" + S]).normalize();
-    J["hand" + S] = J["wr" + S].clone().addScaledVector(dir, 0.19);
+    const fing = findBox(bones, /phalanx_of_.*finger_of_hand/i, s);
+    J["hand" + S] = J["wr" + S].clone().addScaledVector(dir, fing ? Math.max(0.12, J["wr" + S].y - fing.min.y) : 0.19);
   }
   const vert = (re, fallbackY) => {
     const b = findBox(bones, re, 0);
@@ -81,6 +91,9 @@ function landmarks(boneMeshes, invF) {
   J.L5 = vert(/^vertebra_l5/i, J.pelvis.y + 0.12); J.L5.x = 0;
   J.T12 = vert(/^vertebra_t12/i, J.L5.y + 0.16); J.T12.x = 0;
   J.C7 = vert(/^vertebra_c7/i, J.T12.y + 0.3); J.C7.x = 0;
+  J.L2 = vert(/^vertebra_l2/i, (J.L5.y + J.T12.y) / 2); J.L2.x = 0;
+  J.T7 = vert(/^vertebra_t7(_|$)/i, (J.T12.y + J.C7.y) / 2); J.T7.x = 0;
+  J.C1 = vert(/^atlas/i, J.C7.y + 0.11); J.C1.x = 0;
   J.headTop = new THREE.Vector3(0, all.max.y, J.C7.z + 0.04);
   return J;
 }
@@ -102,18 +115,23 @@ export async function loadProxyWeights(url) {
   if (!r.ok) return null;
   const buf = await r.arrayBuffer();
   const dv = new DataView(buf);
-  if (buf.byteLength < 32 || String.fromCharCode(...new Uint8Array(buf, 0, 4)) !== "PXW1") return null;
+  const magic = buf.byteLength >= 32 ? String.fromCharCode(...new Uint8Array(buf, 0, 4)) : "";
+  if (magic !== "PXW1" && magic !== "PXW2") return null;
+  const v2 = magic === "PXW2"; // v2: 뼈 번호 8비트×4(뼈 16개 넘게), v1: 4비트×4
   const NX = dv.getUint16(4, true), NY = dv.getUint16(6, true), NZ = dv.getUint16(8, true), NB = dv.getUint16(10, true);
   const lo = [dv.getFloat32(12, true), dv.getFloat32(16, true), dv.getFloat32(20, true)], H = dv.getFloat32(24, true);
   const n = NX * NY * NZ;
-  if (buf.byteLength < 32 + n * 5) return null;
+  const rec = v2 ? 7 : 5;
+  if (buf.byteLength < 32 + n * rec) return null;
   const data = new Float32Array(n * NB);
-  for (let c = 0, o = 32; c < n; c++, o += 5) {
-    const idx = dv.getUint16(o, true);
-    const w0 = dv.getUint8(o + 2), w1 = dv.getUint8(o + 3), w2 = dv.getUint8(o + 4);
+  for (let c = 0, o = 32; c < n; c++, o += rec) {
+    let b0, b1, b2, b3, wo;
+    if (v2) { b0 = dv.getUint8(o); b1 = dv.getUint8(o + 1); b2 = dv.getUint8(o + 2); b3 = dv.getUint8(o + 3); wo = o + 4; }
+    else { const idx = dv.getUint16(o, true); b0 = idx & 15; b1 = (idx >> 4) & 15; b2 = (idx >> 8) & 15; b3 = (idx >> 12) & 15; wo = o + 2; }
+    const w0 = dv.getUint8(wo), w1 = dv.getUint8(wo + 1), w2 = dv.getUint8(wo + 2);
     const w3 = Math.max(0, 255 - w0 - w1 - w2), base = c * NB;
-    data[base + (idx & 15)] += w0 / 255; data[base + ((idx >> 4) & 15)] += w1 / 255;
-    data[base + ((idx >> 8) & 15)] += w2 / 255; data[base + ((idx >> 12) & 15)] += w3 / 255;
+    if (b0 >= NB || b1 >= NB || b2 >= NB || b3 >= NB) return null;
+    data[base + b0] += w0 / 255; data[base + b1] += w1 / 255; data[base + b2] += w2 / 255; data[base + b3] += w3 / 255;
   }
   return { NX, NY, NZ, NB, lo, H, data };
 }
@@ -127,14 +145,16 @@ export function buildPoseRig(layers, options = {}) {
 
   // ── 뼈대 ──
   const pos = {
-    root: J.pelvis, spine: J.L5, chest: J.T12, neck: J.C7,
+    root: J.pelvis, spine: J.L5, spine2: J.L2, chest: J.T12, chest2: J.T7, neck: J.C7, head: J.C1,
+    wrL: J.wrL, wrR: J.wrR, toeL: J.mtpL, toeR: J.mtpR,
     shL: J.shL, shR: J.shR, elL: J.elL, elR: J.elR,
     clL: new THREE.Vector3(-0.04, J.shL.y - 0.03, J.shL.z),  // 어깨띠 회전축(어깨 깊이 — 등 쪽이 크게 휘둘리지 않게)
     clR: new THREE.Vector3(0.04, J.shR.y - 0.03, J.shR.z),
     hipL: J.hipL, hipR: J.hipR, kneeL: J.kneeL, kneeR: J.kneeR, ankL: J.ankL, ankR: J.ankR,
   };
   const parent = {
-    root: null, spine: "root", chest: "spine", neck: "chest", shL: "clL", shR: "clR", clL: "chest", clR: "chest",
+    root: null, spine: "root", spine2: "spine", chest: "spine2", chest2: "chest", neck: "chest2", head: "neck",
+    shL: "clL", shR: "clR", clL: "chest2", clR: "chest2", wrL: "elL", wrR: "elR", toeL: "ankL", toeR: "ankR",
     elL: "shL", elR: "shR", hipL: "root", hipR: "root", kneeL: "hipL", kneeR: "hipR", ankL: "kneeL", ankR: "kneeR",
   };
   const B = {};
@@ -156,28 +176,30 @@ export function buildPoseRig(layers, options = {}) {
   const mid = (a, b, t) => a.clone().lerp(b, t);
   const segs = [
     [idx.root, J.hipL, J.hipR], [idx.root, J.pelvis, J.L5],
-    [idx.spine, J.L5, J.T12],
-    [idx.chest, J.T12, J.C7],
+    [idx.spine, J.L5, J.L2], [idx.spine2, J.L2, J.T12],
+    [idx.chest, J.T12, J.T7], [idx.chest2, J.T7, J.C7],
     [idx.clL, mid(J.C7, J.shL, 0.3), J.shL], [idx.clR, mid(J.C7, J.shR, 0.3), J.shR],
-    [idx.neck, J.C7, J.headTop],
+    [idx.neck, J.C7, J.C1], [idx.head, J.C1, J.headTop],
   ];
   for (const S of ["L", "R"]) {
     segs.push([idx["sh" + S], J["sh" + S], J["el" + S]]);
-    segs.push([idx["el" + S], J["el" + S], J["hand" + S]]);
+    segs.push([idx["el" + S], J["el" + S], J["wr" + S]]);
+    segs.push([idx["wr" + S], J["wr" + S], J["hand" + S]]);
     segs.push([idx["hip" + S], J["hip" + S], J["knee" + S]]);
     segs.push([idx["knee" + S], J["knee" + S], J["ank" + S]]);
-    segs.push([idx["ank" + S], J["ank" + S], J["toe" + S]], [idx["ank" + S], J["ank" + S], J["heel" + S]]);
+    segs.push([idx["ank" + S], J["ank" + S], J["mtp" + S]], [idx["ank" + S], J["ank" + S], J["heel" + S]]);
+    segs.push([idx["toe" + S], J["mtp" + S], J["toe" + S]]);
   }
   const armX = Math.abs(J.shR.x) * 0.72;     // 이보다 안쪽은 팔에 붙지 않음(몸통 찢어짐 방지)
   const legTop = J.pelvis.y + 0.07;
   const handZoneY = J.pelvis.y + 0.05;          // 골반 아래에선 손 부위(바깥쪽)만 팔에 붙는다
   const handX = Math.abs(J.elR.x) * 0.8;
-  const girdleLow = J.T12.y + (J.C7.y - J.T12.y) * 0.35;
+  const girdleLow = J.T12.y + (J.C7.y - J.T12.y) * 0.35; // (마디가 늘어도 기준 높이는 그대로)
   const side = new Int8Array(BONE_KEYS.length);
   const kind = new Int8Array(BONE_KEYS.length); // 0 몸통, 1 팔, 2 다리
   BONE_KEYS.forEach((k, i) => {
     side[i] = k.endsWith("L") ? -1 : k.endsWith("R") ? 1 : 0;
-    kind[i] = /^(sh|el)/.test(k) ? 1 : /^(hip|knee|ank)/.test(k) ? 2 : /^cl/.test(k) ? 3 : 0;
+    kind[i] = /^(sh|el|wr)/.test(k) ? 1 : /^(hip|knee|ank|toe)/.test(k) ? 2 : /^cl/.test(k) ? 3 : 0;
   });
 
   const best = new Float32Array(BONE_KEYS.length);
@@ -406,17 +428,17 @@ export function buildPoseRig(layers, options = {}) {
   const probes = [];
   const probe = (bone, p) => { const o = new THREE.Object3D(); o.position.copy(p).sub(pos[bone]); B[bone].add(o); probes.push(o); };
   for (const S of ["L", "R"]) {
-    probe("ank" + S, J["heel" + S]); probe("ank" + S, J["toe" + S]);
-    probe("el" + S, J["hand" + S]); probe("el" + S, J["el" + S].clone().add(new THREE.Vector3(0, 0, -0.04)));
+    probe("ank" + S, J["heel" + S]); probe("ank" + S, J["mtp" + S].clone().setY(J["heel" + S].y)); probe("toe" + S, J["toe" + S]);
+    probe("wr" + S, J["hand" + S]); probe("wr" + S, J["wr" + S].clone().add(new THREE.Vector3(0, 0, -0.02))); probe("el" + S, J["el" + S].clone().add(new THREE.Vector3(0, 0, -0.04)));
     probe("knee" + S, J["knee" + S].clone().add(new THREE.Vector3(0, 0, 0.06)));
     probe("hip" + S, mid(J["hip" + S], J["knee" + S], 0.5).add(new THREE.Vector3(0, 0, 0.07)));
     probe("sh" + S, J["sh" + S].clone().add(new THREE.Vector3(0, 0.03, 0)));
   }
   probe("root", J.pelvis.clone().add(new THREE.Vector3(0, -0.06, -0.14)));
-  probe("spine", mid(J.L5, J.T12, 0.5).setZ(J.L5.z + 0.16));
-  probe("chest", mid(J.T12, J.C7, 0.6).setZ(J.T12.z + 0.19));
-  probe("neck", J.headTop.clone().add(new THREE.Vector3(0, -0.02, 0)));
-  probe("neck", J.headTop.clone().add(new THREE.Vector3(0, -0.12, 0.11)));
+  probe("spine2", mid(J.L5, J.T12, 0.5).setZ(J.L5.z + 0.16));
+  probe("chest2", mid(J.T12, J.C7, 0.6).setZ(J.T12.z + 0.19));
+  probe("head", J.headTop.clone().add(new THREE.Vector3(0, -0.02, 0)));
+  probe("head", J.headTop.clone().add(new THREE.Vector3(0, -0.12, 0.11)));
   F.updateMatrixWorld(true);
   const wp = new THREE.Vector3();
   const measure = () => {
@@ -433,6 +455,10 @@ export function buildPoseRig(layers, options = {}) {
   // raw(도) → 뼈 회전, 발바닥을 원래 바닥 높이에, 앞뒤 중심 유지
   function apply(raw) {
     for (const k of BONE_KEYS) B[k].rotation.x = (raw[k] || 0) * D;
+    for (const k in SPLIT) { // 척추·목: 한 값을 두 마디에 나눠 둥글게
+      const a = (raw[k] || 0) * D;
+      B[k].rotation.x = a * 0.5; B[SPLIT[k]].rotation.x = a * 0.5;
+    }
     for (const S of ["L", "R"]) { // 팔 회전을 어깨띠와 어깨 관절에 나눠 준다
       const a = (raw["sh" + S] || 0) * D;
       B["cl" + S].rotation.x = a * GIRDLE_SHARE;
@@ -453,7 +479,7 @@ export function buildPoseRig(layers, options = {}) {
     for (const o of probes) bb.expandByPoint(o.getWorldPosition(wp));
     return bb.getCenter(center);
   }
-  return { apply, worldCenter, skinNew, updateMuscles, skeleton, joints: J, restPos: pos, parent, grid: { lo: lo.toArray(), H, NX, NY, NZ, NB } };
+  return { apply, worldCenter, skinNew, updateMuscles, skeleton, joints: J, restPos: pos, parent, keys: BONE_KEYS, grid: { lo: lo.toArray(), H, NX, NY, NZ, NB } };
 }
 
 // 기존 Mesh를 그대로(참조 유지) SkinnedMesh로 바꾼다 — 강조/벗기기/클릭 로직이 같은 객체를 계속 쓰게

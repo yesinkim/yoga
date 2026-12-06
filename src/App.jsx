@@ -85,6 +85,7 @@ function LayerLoader({ url, layerKey, isMuscle, register, onPick, onHover }) {
         o.material = o.material.clone();
         o.material.transparent = true;
         o.material.depthWrite = false;
+        o.userData.alwaysTransparent = true; // 근막은 얇은 시트라 늘 반투명
         if (o.material.emissive) { o.material.emissive.set(0x000000); o.material.emissiveIntensity = 0; }
         if (o.material.color) o.material.color.set(FASCIA_TINT).multiplyScalar(shade(o.name || "f"));
         o.material.opacity = 0;
@@ -300,8 +301,15 @@ function Pulse({ layersRef }) {
 }
 
 // 목표 불투명도(userData.tOpacity)로 매 프레임 부드럽게 수렴 → 벗기기·레이어 전환이 페이드로
+// 완전히 불투명한 메시는 '불투명' 목록으로 그린다 — 반투명은 매 프레임 거리 정렬·겹쳐 그리기라 훨씬 무겁다
+function setOpaque(m, op) {
+  const tr = op < 0.995 || m.userData.alwaysTransparent;
+  if (m.material.transparent !== tr) { m.material.transparent = tr; m.material.needsUpdate = true; }
+}
 function Tween({ layersRef }) {
   useFrame((_, dt) => {
+    if (!tweenDirty) return;
+    let moving = false;
     const layers = layersRef.current;
     const k = 1 - Math.pow(0.0015, Math.min(dt, 0.05)); // 프레임레이트 독립 감쇠
     for (const key in layers) {
@@ -312,10 +320,12 @@ function Tween({ layersRef }) {
         if (t === undefined) continue;
         const cur = m.material.opacity;
         const next = Math.abs(cur - t) < 0.004 ? t : cur + (t - cur) * k;
-        if (next !== cur) m.material.opacity = next;
+        if (next !== cur) { m.material.opacity = next; setOpaque(m, next); }
+        if (next !== t) moving = true;
         m.visible = next > 0.02 || t > 0.02;
       }
     }
+    if (!moving) tweenDirty = false;
   });
   return null;
 }
@@ -346,8 +356,11 @@ function Scene({ register, onPick, onHover, present, fitKey, layers, homeRef }) 
 // 겹칠 때 바깥 레이어는 반투명하게 해서 안쪽이 비쳐 보이게 한다.
 // focusIds(Set)가 있으면 그 근육들만 강조, selectedId 하나면 단일 강조.
 // op을 목표 불투명도(userData.tOpacity)로 기록하면 Tween이 매 프레임 부드럽게 따라간다.
+// Tween이 할 일이 있는지(없으면 매 프레임 메시 2천여 개 검사를 건너뜀)
+let tweenDirty = true;
 function setTarget(m, op) {
-  if (m.userData.tOpacity === undefined) m.material.opacity = op; // 첫 적용은 스냅(로드 깜빡임 방지)
+  if (m.userData.tOpacity === undefined) { m.material.opacity = op; setOpaque(m, op); } // 첫 적용은 스냅(로드 깜빡임 방지)
+  if (m.userData.tOpacity !== op) tweenDirty = true;
   m.userData.tOpacity = op;
   m.material.depthWrite = op > 0.6;
 }
@@ -719,7 +732,8 @@ export default function App() {
   return (
     <div className={"wrap" + (sunOn ? " sun-on" : "") + (focus ? " has-focus" : "")} style={{ cursor: panHeld ? "grab" : hovering ? (peelMode ? "crosshair" : "pointer") : "default" }}>
       <Canvas camera={{ position: [0, 0, 4], fov: 38, near: 0.01, far: 5000 }}
-        gl={{ alpha: true, antialias: true }}
+        dpr={[1, 1.5]} /* 고해상도 폰에서 픽셀을 과하게 그리지 않게 */
+        gl={{ alpha: true, antialias: true, powerPreference: "high-performance" }}
         onCreated={({ gl }) => { gl.toneMapping = THREE.ACESFilmicToneMapping; gl.toneMappingExposure = 0.98; }}
         onPointerMissed={() => setSelected(null)}>
         <hemisphereLight args={["#d6e0e8", "#1c1310", 0.42]} />

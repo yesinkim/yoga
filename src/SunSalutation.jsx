@@ -20,22 +20,29 @@ export function toRaw(p) {
   };
   r.ankL = p.footL - (r.root + r.hipL + r.kneeL);
   r.ankR = p.footR - (r.root + r.hipR + r.kneeR);
+  // 손목: hand = 손의 월드 각도(-90 = 손가락이 앞으로, 바닥에 손바닥을 짚음). 없으면 팔뚝과 일직선
+  for (const S of ["L", "R"]) {
+    r["wr" + S] = p.hand == null ? 0 : p.hand - (r.root + r.spine + r.chest + r["sh" + S] + r["el" + S]);
+  }
+  // 발가락: 발끝으로 섰을 때(발 30~150°) 발가락을 꺾어 바닥에 평평하게
+  r.toeL = p.footL > 30 && p.footL < 150 ? -p.footL : 0;
+  r.toeR = p.footR > 30 && p.footR < 150 ? -p.footR : 0;
   return r;
 }
 const sym = (o) => ({
   lean: o.lean, spine: o.spine, chest: o.chest, neck: o.neck,
   armL: o.arm, armR: o.arm, elbowL: o.elbow, elbowR: o.elbow,
-  hipL: o.hip, hipR: o.hip, kneeL: o.knee, kneeR: o.knee, footL: o.foot, footR: o.foot,
+  hipL: o.hip, hipR: o.hip, kneeL: o.knee, kneeR: o.knee, footL: o.foot, footR: o.foot, hand: o.hand,
 });
 
 const SAMA = sym({ lean: 0, spine: 0, chest: 0, neck: 0, arm: 3, elbow: 5, hip: 0, knee: 0, foot: 0 });
 const URDHVA_HASTA = sym({ lean: 0, spine: -5, chest: -8, neck: -20, arm: 167, elbow: 0, hip: 0, knee: 0, foot: 0 });
-const UTTANA = sym({ lean: 95, spine: 25, chest: 20, neck: 10, arm: 150, elbow: 0, hip: 95, knee: 0, foot: 0 });
+const UTTANA = sym({ lean: 95, spine: 25, chest: 20, neck: 10, arm: 150, elbow: 0, hip: 95, knee: 0, foot: 0 , hand: -90 });
 // 무릎은 펴고 골반을 깊게 접어 등은 평평하게, 손끝은 발 옆 바닥에
-const ARDHA_UTTANA = sym({ lean: 117, spine: 0, chest: 0, neck: -45, arm: 117, elbow: 0, hip: 117, knee: 0, foot: 0 });
-const CHATURANGA = sym({ lean: 88, spine: 0, chest: 0, neck: -5, arm: 8, elbow: 80, hip: 0, knee: 0, foot: 80 });
-const URDHVA_MUKHA = sym({ lean: 75, spine: -30, chest: -25, neck: -20, arm: 25, elbow: 0, hip: -5, knee: 0, foot: 170 });
-const ADHO_MUKHA = sym({ lean: 125, spine: 5, chest: 5, neck: 5, arm: 180, elbow: 0, hip: 85, knee: 0, foot: 0 });
+const ARDHA_UTTANA = sym({ lean: 117, spine: 0, chest: 0, neck: -45, arm: 117, elbow: 0, hip: 117, knee: 0, foot: 0 , hand: -90 });
+const CHATURANGA = sym({ lean: 88, spine: 0, chest: 0, neck: -5, arm: 8, elbow: 80, hip: 0, knee: 0, foot: 80 , hand: -90 });
+const URDHVA_MUKHA = sym({ lean: 75, spine: -30, chest: -25, neck: -20, arm: 25, elbow: 0, hip: -5, knee: 0, foot: 170 , hand: -90 });
+const ADHO_MUKHA = sym({ lean: 125, spine: 5, chest: 5, neck: 5, arm: 180, elbow: 0, hip: 85, knee: 0, foot: 0 , hand: -90 });
 
 // 동작별 근육 역할 — c: 수축(힘을 쓰는 근육), s: 신장(늘어나는 근육)
 const ROLE = {

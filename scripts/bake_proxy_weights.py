@@ -8,7 +8,7 @@
 #
 # 준비: joints.json — 앱(개발 모드)에서 태양경배를 켠 뒤 브라우저 콘솔에서
 #   const R = __poser.rig.current, o = {}; for (const k in R.restPos) o[k] = R.restPos[k].toArray();
-#   copy(JSON.stringify({ pos: o, parent: R.parent, grid: R.grid }))
+#   copy(JSON.stringify({ pos: o, parent: R.parent, grid: R.grid, keys: R.keys }))
 # 실행: pip install bpy 후
 #   python bake_proxy_weights.py -- public/models/surface.glb joints.json public/models/proxy_weights.bin 0.008
 # 모델이나 관절 계산(poseRig.js)이 바뀌면 다시 구워야 한다. 격자가 안 맞으면 앱은 계산 웨이트로 대체한다.
@@ -20,15 +20,26 @@ from mathutils.bvhtree import BVHTree
 from mathutils.geometry import barycentric_transform
 args = sys.argv[sys.argv.index('--') + 1:]
 glb, jfile, out, voxel = args[0], args[1], args[2], float(args[3])
-SC = 10.0  # Bone Heat은 작은 모델에서 수치 계산이 실패하므로 10배로 키워서 계산
-KEYS = ["root","spine","chest","neck","shL","shR","elL","elR","hipL","hipR","kneeL","kneeR","ankL","ankR","clL","clR"]
 J = json.load(open(jfile)); P = {k: Vector(v) for k, v in J['pos'].items()}; G = J['grid']
+KEYS = J['keys']   # 앱의 BONE_KEYS 순서 그대로(뼈 번호가 일치해야 함)
+SC = 10.0  # Bone Heat은 작은 모델에서 수치 계산이 실패하므로 10배로 키워서 계산
 g2b = lambda v: Vector((v[0], -v[2], v[1])) * SC  # glTF(Y-up) → Blender(Z-up), ×SC
-tail = {'root':P['spine'],'spine':P['chest'],'chest':P['neck'],'neck':P['neck']+Vector((0,.25,0)),
- 'clL':P['shL'],'clR':P['shR'],'shL':P['elL'],'shR':P['elR'],
- 'elL':P['elL']+(P['elL']-P['shL'])*1.1,'elR':P['elR']+(P['elR']-P['shR'])*1.1,
- 'hipL':P['kneeL'],'hipR':P['kneeR'],'kneeL':P['ankL'],'kneeR':P['ankR'],
- 'ankL':P['ankL']+Vector((0,-.05,.15)),'ankR':P['ankR']+Vector((0,-.05,.15))}
+# 뼈 끝(tail): 자식이 하나면 그 자식 쪽, 끝 뼈는 부모→자신 방향으로 연장
+kids = {}
+for k, pk in J['parent'].items():
+  if pk: kids.setdefault(pk, []).append(k)
+PREF = {'root': 'spine', 'chest2': 'neck'}
+tail = {}
+for k in KEYS:
+  ch = kids.get(k, [])
+  if k in PREF: tail[k] = P[PREF[k]]
+  elif len(ch) == 1: tail[k] = P[ch[0]]
+  elif ch: tail[k] = sum((P[c] for c in ch), Vector()) / len(ch)
+  else:
+    pk = J['parent'].get(k)
+    d = (P[k] - P[pk]) if pk else Vector((0, 0.1, 0))
+    tail[k] = P[k] + d.normalized() * max(0.06, min(0.2, d.length * 0.8))
+  if (tail[k] - P[k]).length < 1e-3: tail[k] = P[k] + Vector((0, 0.05, 0))
 t0 = time.time()
 bpy.ops.wm.read_factory_settings(use_empty=True)
 bpy.ops.import_scene.gltf(filepath=glb)
@@ -117,17 +128,16 @@ for z in range(NZ):
       grid[z, y, x] = W[a] * wa + W[b2] * wb + W[c2] * wc
 print(f'grid baked {NX}x{NY}x{NZ} miss {miss} ({time.time()-t0:.1f}s)', flush=True)
 grid = np.clip(grid, 0, None)
-# 압축 저장: 칸마다 상위 4개 뼈(4비트×4 = 2바이트) + 가중치 3개(uint8, 넷째는 나머지)
-# 헤더 32바이트: 'PXW1', NX NY NZ NB(uint16), lo(f32×3), H(f32), 0
+# 압축 저장: 칸마다 상위 4개 뼈(uint8×4) + 가중치 3개(uint8, 넷째는 나머지)
+# 헤더 32바이트: 'PXW2', NX NY NZ NB(uint16), lo(f32×3), H(f32), 0
 flat = grid.reshape(-1, NB)
 top = np.argsort(-flat, axis=1)[:, :4]
 tw = np.take_along_axis(flat, top, 1)
 tw = tw / np.maximum(tw.sum(1, keepdims=True), 1e-9)
 q = np.round(tw[:, :3] * 255).astype(np.int32)
 q[:, 2] = np.minimum(q[:, 2], 255 - q[:, 0] - q[:, 1]).clip(0)
-idx = (top[:, 0] | (top[:, 1] << 4) | (top[:, 2] << 8) | (top[:, 3] << 12)).astype('<u2')
-rec = np.zeros(len(flat), dtype=[('i', '<u2'), ('w', 'u1', 3)])
-rec['i'] = idx; rec['w'] = q.astype('u1')
-head = b'PXW1' + np.array([NX, NY, NZ, NB], '<u2').tobytes() + np.array([lo[0], lo[1], lo[2], H, 0], '<f4').tobytes()
+rec = np.zeros(len(flat), dtype=[('i', 'u1', 4), ('w', 'u1', 3)])  # v2: 뼈 번호 8비트×4
+rec['i'] = top.astype('u1'); rec['w'] = q.astype('u1')
+head = b'PXW2' + np.array([NX, NY, NZ, NB], '<u2').tobytes() + np.array([lo[0], lo[1], lo[2], H, 0], '<f4').tobytes()
 with open(out, 'wb') as f: f.write(head); f.write(rec.tobytes())
 print(f'packed {len(head) + rec.nbytes} bytes', flush=True)
